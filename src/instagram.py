@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import time
 import uuid
+from datetime import datetime, timezone
 
 import requests
 
@@ -26,6 +27,7 @@ CAPTION_LIMIT = 2200
 HASHTAGS = "#hadith #sunnah #islam #bukhari"
 POLL_SECONDS = 3
 POLL_TIMEOUT = 120
+RECENT_SECONDS = 15 * 60
 
 
 def _call(method: str, path: str, token: str, **kwargs) -> dict:
@@ -162,14 +164,40 @@ def _wait_until_ready(container_id: str, token: str):
     raise TimeoutError(f"Instagram container {container_id} not ready")
 
 
-def _is_published(container_id: str, token: str) -> bool:
+def _is_published(
+    container_id: str, token: str, ig_id: str, caption: str
+) -> bool:
+    """Did this container go live even though media_publish returned an error?"""
     try:
         status = _call(
             "GET", container_id, token, params={"fields": "status_code"}
         )["status_code"]
-    except (RuntimeError, requests.RequestException):
+        print(f"Container {container_id} status after error: {status}")
+        if status == "PUBLISHED":
+            return True
+    except (RuntimeError, requests.RequestException) as e:
+        print(f"Could not read container status: {e}")
+
+    # Fallback: look for a just-published post with the same caption. The time
+    # window keeps older posts of the same hadith from counting.
+    try:
+        recent = _call(
+            "GET",
+            f"{ig_id}/media",
+            token,
+            params={"fields": "caption,timestamp", "limit": 5},
+        )["data"]
+    except (RuntimeError, requests.RequestException) as e:
+        print(f"Could not list recent media: {e}")
         return False
-    return status == "PUBLISHED"
+    now = datetime.now(timezone.utc)
+    for item in recent:
+        posted_at = datetime.strptime(item["timestamp"], "%Y-%m-%dT%H:%M:%S%z")
+        age = (now - posted_at).total_seconds()
+        print(f"Recent media {item['id']}: {age:.0f}s old")
+        if age <= RECENT_SECONDS and item.get("caption") == caption:
+            return True
+    return False
 
 
 def get_token() -> str:
@@ -241,7 +269,7 @@ def post_images_on_instagram(hadith: Hadith, images) -> str:
             # Meta sometimes reports an error (e.g. rate limit) even though
             # the post went live. Raising here would leave the tracker
             # unchanged and the same hadith would be posted again next run.
-            if not _is_published(creation_id, token):
+            if not _is_published(creation_id, token, ig_id, caption):
                 raise
             print("media_publish errored but the post is live, continuing")
             media_id = creation_id
