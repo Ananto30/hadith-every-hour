@@ -162,6 +162,16 @@ def _wait_until_ready(container_id: str, token: str):
     raise TimeoutError(f"Instagram container {container_id} not ready")
 
 
+def _is_published(container_id: str, token: str) -> bool:
+    try:
+        status = _call(
+            "GET", container_id, token, params={"fields": "status_code"}
+        )["status_code"]
+    except (RuntimeError, requests.RequestException):
+        return False
+    return status == "PUBLISHED"
+
+
 def get_token() -> str:
     """Secrets often get pasted with quotes, spaces or a 'Bearer ' prefix."""
     token = ensure_env_var("IG_ACCESS_TOKEN").strip().strip("\"'").strip()
@@ -220,12 +230,21 @@ def post_images_on_instagram(hadith: Hadith, images) -> str:
 
         _wait_until_ready(creation_id, token)
         # Instagram copies the images on publish, so the branch can go after
-        media_id = _call(
-            "POST",
-            f"{ig_id}/media_publish",
-            token,
-            data={"creation_id": creation_id},
-        )["id"]
+        try:
+            media_id = _call(
+                "POST",
+                f"{ig_id}/media_publish",
+                token,
+                data={"creation_id": creation_id},
+            )["id"]
+        except RuntimeError:
+            # Meta sometimes reports an error (e.g. rate limit) even though
+            # the post went live. Raising here would leave the tracker
+            # unchanged and the same hadith would be posted again next run.
+            if not _is_published(creation_id, token):
+                raise
+            print("media_publish errored but the post is live, continuing")
+            media_id = creation_id
     print(f"Posted on Instagram: {media_id}")
     return media_id
 
