@@ -237,7 +237,7 @@ def post_images_on_instagram(hadith: Hadith, images) -> str:
                 token,
                 data={"creation_id": creation_id},
             )["id"]
-        except RuntimeError:
+        except (RuntimeError, requests.RequestException):
             # Meta sometimes reports an error (e.g. rate limit) even though
             # the post went live. Raising here would leave the tracker
             # unchanged and the same hadith would be posted again next run.
